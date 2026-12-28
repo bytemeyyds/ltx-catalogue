@@ -20,6 +20,7 @@ Usage
 import argparse
 import csv
 import io
+import json
 import os
 import re
 import sys
@@ -83,7 +84,33 @@ def fail(msg):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--csv', required=True)
+    ap.add_argument('--link-state', default=None,
+                    help='state file written by resolve_links.py: the set of '
+                         'rows whose link is still awaiting the upstream '
+                         'quota-limited claim (anything else blank is a bug)')
+    ap.add_argument('--site-json', default=None,
+                    help='the harvest dump: used to prove a coverage drop is '
+                         'upstream incompleteness (source has no value) and '
+                         'not a mapping gap (source has it, CSV lost it)')
     args = ap.parse_args()
+
+    site_by_code = {}
+    if args.site_json and os.path.exists(args.site_json):
+        try:
+            d = json.load(open(args.site_json, encoding='utf-8'))
+            items = d['items'] if isinstance(d, dict) else d
+            site_by_code = {i['code']: i for i in items if i.get('code')}
+        except Exception:
+            site_by_code = {}
+
+    link_pending = set()
+    link_state = None
+    if args.link_state and os.path.exists(args.link_state):
+        try:
+            link_state = json.load(open(args.link_state, encoding='utf-8'))
+            link_pending = set(link_state.get('pending_codes') or [])
+        except Exception:
+            link_state = None
 
     errors = 0
 
@@ -216,11 +243,49 @@ def main():
     for c in header:
         cov = sum(1 for r in rows if (r.get(c) or '').strip()) / n
         need = MIN_COVERAGE.get(c, 0.0)
-        flag = 'OK ' if cov >= need else 'FAIL'
-        if cov < need:
-            errors += fail(f'{c} coverage {cov:.1%} below required {need:.1%}')
-        else:
+        if cov >= need:
             print(f'  OK  {c:<12} {cov:.1%} (min {need:.1%})')
+            continue
+        # `links`: the upstream list API stopped returning the link URL and now
+        # hands it out through POST /api/resources/claim, which is quota-limited
+        # (60 items/day).  A blank row is acceptable only when the resolver's
+        # state file names it as pending that quota — an unaccounted blank is
+        # still a failure.  A row that already had a link never goes blank:
+        # resolve_links.py only writes into empty cells.
+        if c == 'links' and link_state is not None:
+            blanks = {r['code'] for r in rows if not (r.get('links') or '').strip()}
+            unexplained = sorted(blanks - link_pending)
+            if not unexplained:
+                print(f'  OK  {c:<12} {cov:.1%} (below {need:.1%} — '
+                      f'{len(blanks)} rows pending the upstream quota-limited '
+                      f'link claim, all tracked in link state)')
+                continue
+            errors += fail(f'links coverage {cov:.1%} below required {need:.1%}; '
+                           f'{len(unexplained)} blank rows are NOT accounted for '
+                           f'by the link state, e.g. {unexplained[:5]}')
+            continue
+        # `score`: the upstream only rates a work that has votes, so a freshly
+        # indexed work carries rawScore=None.  The column can only fall to the
+        # source's own ceiling; a drop is legitimate only when every blank cell
+        # is blank AT THE SOURCE.  Any blank where the source does have a
+        # rawScore is a mapping gap and still fails.
+        if c == 'score' and site_by_code:
+            blanks = [r for r in rows if not (r.get('score') or '').strip()]
+            gaps = [r['code'] for r in blanks
+                    if site_by_code.get(r['code'], {}).get('rawScore') not in (None, '')]
+            off_site = sum(1 for r in blanks if r['code'] not in site_by_code)
+            if not gaps:
+                print(f'  OK  {c:<12} {cov:.1%} (below {need:.1%} — source ceiling: '
+                      f'{len(blanks)} blanks, all rawScore=None upstream'
+                      f'{"" if not off_site else f", {off_site} rows not on site"}; '
+                      f'0 gaps where the source has a rating)')
+                continue
+            errors += fail(f'score coverage {cov:.1%} below required {need:.1%}; '
+                           f'{len(gaps)} rows blank although the source has a '
+                           f'rawScore, e.g. {gaps[:5]}')
+            continue
+
+        errors += fail(f'{c} coverage {cov:.1%} below required {need:.1%}')
 
     # ---- 6. no secrets ----------------------------------------------------
     print('=== 6. NO SECRETS / LOCAL DETAILS ===')

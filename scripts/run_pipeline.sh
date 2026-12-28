@@ -85,6 +85,24 @@ python3 "$HERE/fill_missing_web.py" \
   --report "$ROOT/data/web_fill_report.json" || die "web fill failed"
 mv "$ROOT/data/_webfilled.csv" "$OUT_CSV"
 
+# ---- 5c. resolve links the list API no longer carries ---------------------
+# Since 2026-12-28 the catalogue list payload no longer contains `link`: an item
+# exposes a linkId and the URL is handed out by POST /api/resources/claim,
+# which is quota-limited (60 items/day on a tier-0 session).  The rows already
+# in the dataset keep their links; newly ingested rows are claimed here, at
+# most as many as the remaining quota allows.  Cache first, claim second.
+log "resolving quota-limited links"
+if [ -f "$WORK/link_claim.mjs" ]; then
+  python3 "$HERE/resolve_links.py" \
+    --csv "$OUT_CSV" \
+    --site-json "$SITE_JSON" \
+    --cache "$ROOT/cache/link_claim_cache.json" \
+    --state "$ROOT/data/link_state.json" \
+    --helper "$WORK/link_claim.mjs" || die "link resolve failed"
+else
+  log "link_claim.mjs missing in \$LTX_WORK — leaving link gaps unclaimed"
+fi
+
 # ---- 5b. make sure title_zh is Chinese ----------------------------------
 # The upstream only publishes a Chinese title for part of the catalogue, and
 # the web fill copies javdb's Japanese title into title_zh for the rest.
@@ -99,11 +117,14 @@ python3 "$HERE/ensure_chinese_titles.py" \
 
 # ---- 6. readme -----------------------------------------------------------
 log "generating README"
-python3 "$HERE/gen_readme.py" --csv "$OUT_CSV" --out "$README" || die "readme failed"
+python3 "$HERE/gen_readme.py" --csv "$OUT_CSV" --out "$README" \
+  --link-state "$ROOT/data/link_state.json" || die "readme failed"
 
 # ---- 7. validate ---------------------------------------------------------
 log "validating"
-python3 "$HERE/validate_dataset.py" --csv "$OUT_CSV" || die "validation failed"
+python3 "$HERE/validate_dataset.py" --csv "$OUT_CSV" \
+  --link-state "$ROOT/data/link_state.json" \
+  --site-json "$SITE_JSON" || die "validation failed"
 
 log "done: $OUT_CSV"
 sha256sum "$OUT_CSV"

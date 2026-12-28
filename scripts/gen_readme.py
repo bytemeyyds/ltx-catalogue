@@ -11,6 +11,7 @@ import argparse
 import csv
 import hashlib
 import io
+import json
 import os
 import re
 from collections import Counter
@@ -51,6 +52,9 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--source-name', default='Jasna-LTX 资源库')
     ap.add_argument('--source-url', default='https://ltxlib.dpdns.org/')
+    ap.add_argument('--link-state', default=None,
+                    help='resolve_links.py state: how many rows still await the '
+                         'upstream quota-limited link claim')
     args = ap.parse_args()
 
     rows = list(csv.DictReader(open(args.csv, encoding='utf-8-sig')))
@@ -86,6 +90,29 @@ def main():
     score_votes0 = sum(1 for r in rows
                        if not (r.get('score') or '').strip()
                        and (r.get('votes') or '').strip() in ('0', ''))
+
+    links_empty = n - cov.get('links', 0)
+    links_note = ''
+    if links_empty:
+        pending = None
+        quota_line = ''
+        if args.link_state and os.path.exists(args.link_state):
+            try:
+                st = json.load(open(args.link_state, encoding='utf-8'))
+                pending = len(st.get('pending_codes') or [])
+                q = st.get('quota') or {}
+                if q:
+                    quota_line = (f"（当前额度 {q.get('limit')} 条/天，已用 "
+                                  f"{q.get('used')}，剩余 {q.get('remaining')}）")
+            except Exception:
+                pending = None
+        if pending is None:
+            pending = links_empty
+        links_note = (
+            f"- **上游改为按额度下发下载链接**：上游目录接口已不再直接返回下载链接，\n"
+            f"  改为按 `linkId` 经「资源领取」接口下发，匿名会话每日额度固定。\n"
+            f"  现有 `links` 空值共 {links_empty} 行，全部属于这一类——每日自动按剩余额度补领，\n"
+            f"  尚未领到的行保持留空{quota_line}，不用其它字段推测或编造链接。\n")
 
     digest = sha256(args.csv)
     size = os.path.getsize(args.csv)
@@ -138,6 +165,7 @@ Jasna-LTX 资源库作品清单的每日全量快照，按作品番号索引。
   目录与 javdb 详情页都没有为该作品登记导演，已抽样核对确认，不是抓取
   失败。`score` 同理：上游只给已有投票的作品评分，该列 {score_empty} 个空值里
   {score_votes0} 个的 `votes` 为 0（即上游本来就没有评分）。这类单元格会一直留空。
+{links_note}
 
 ## 主要片商
 
