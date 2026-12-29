@@ -113,7 +113,9 @@ python3 "$HERE/ensure_chinese_titles.py" \
   --csv "$OUT_CSV" \
   --cache "$ROOT/cache/mt_zh.json" \
   --mt-cache "${LTX_MT_CACHE:-$WORK/mt_cache.json}" \
-  --mt-work "${LTX_MT_WORK:-$WORK}" || die "chinese title step failed"
+  --mt-work "${LTX_MT_WORK:-$WORK}" \
+  --jobs "${LTX_MT_JOBS:-10}" \
+  --budget "${LTX_MT_BUDGET:-3600}" || die "chinese title step failed"
 
 # ---- 6. readme -----------------------------------------------------------
 log "generating README"

@@ -47,12 +47,27 @@ die() { log "ERROR: $*"; exit 1; }
 export GIT_SSH_COMMAND="ssh -i $SSH_KEY -o StrictHostKeyChecking=no -o IdentitiesOnly=yes"
 
 # ---- 0. gate cookie ------------------------------------------------------
+# The app-level gate cookie (ltx_pass + cf_clearance) lives about 7 days from
+# the moment it is solved.  A cookie that is still valid at the start of the
+# run can expire MID-harvest: the handshake succeeds, 8000 items are paged in
+# and then every further call answers 403 {"reason":"verify"}.  So age the jar
+# explicitly and re-solve before touching the API when it is close to expiry.
+COOKIE_AGE_LIMIT=$((6*24*3600))
+if [ -s "$COOKIE_FILE" ]; then
+  COOKIE_AGE=$(( $(date +%s) - $(stat -c %Y "$COOKIE_FILE") ))
+else
+  COOKIE_AGE=999999999
+fi
 if [ ! -s "$COOKIE_FILE" ]; then
   log "gate cookie missing -> solving via local Chrome"
   python3 "$WORK/solve_gate3.py" --out "$COOKIE_FILE" \
     || die "could not obtain the gate cookie (site will be skipped today)"
+elif [ "$COOKIE_AGE" -ge "$COOKIE_AGE_LIMIT" ]; then
+  log "gate cookie is $((COOKIE_AGE/86400))d old (limit 6d) -> re-solving before harvest"
+  python3 "$WORK/solve_gate3.py" --out "$COOKIE_FILE" \
+    || die "could not refresh the gate cookie"
 else
-  log "gate cookie present, verifying"
+  log "gate cookie present ($((COOKIE_AGE/3600))h old), verifying"
   ( cd "$WORK" && node probe2.mjs ) || {
     log "gate cookie stale -> re-solving"
     python3 "$WORK/solve_gate3.py" --out "$COOKIE_FILE" \
