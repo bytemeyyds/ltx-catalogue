@@ -41,6 +41,17 @@ KANA = re.compile(r'[ぁ-ゟァ-ヿ]')
 HAN = re.compile(r'[一-鿿]')
 
 
+def norm_cand(c):
+    """Normalise a translation candidate.
+
+    `・` (U+30FB) sits inside the katakana block, so the kana test flags a
+    perfectly good Chinese title that merely uses the Japanese middle dot as a
+    separator.  Swap it for the Latin middle dot; anything else Japanese still
+    fails the kana test.
+    """
+    return (c or '').replace('・', '·').strip()
+
+
 # ---- worker side ---------------------------------------------------------
 _W = {}
 
@@ -133,6 +144,7 @@ def main():
             cand = cache[code]
         elif code in mt_cache and not KANA.search(mt_cache[code]):
             cand = mt_cache[code]
+        cand = norm_cand(cand)
         if cand and not KANA.search(cand) and HAN.search(cand):
             r['title_zh'] = cand
             cache[code] = cand
@@ -189,6 +201,7 @@ def main():
                             code, cand = fut.result()
                         except Exception:
                             code, cand = r['code'], None
+                        cand = norm_cand(cand)
                         if cand and not KANA.search(cand) and HAN.search(cand):
                             r['title_zh'] = cand
                             cache[r['code']] = cand

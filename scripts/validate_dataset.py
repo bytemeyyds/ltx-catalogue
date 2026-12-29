@@ -61,6 +61,30 @@ MIN_COVERAGE = {
     'director': 0.70,
 }
 
+# csv column -> the upstream field it is derived from.  Used to prove that a
+# coverage drop is the SOURCE's own ceiling (a freshly indexed work carries no
+# metadata yet) and not a mapping/merge gap: a blank cell is acceptable only
+# when the source row is blank in the same field.
+SRC_FIELD = {
+    'title': 'title', 'title_zh': 'title_zh', 'actors': 'actors', 'date': 'date',
+    'maker': 'maker',
+    'cover': 'cover', 'url': 'url', 'shot': 'shot', 'director': 'director',
+    'added_at': 'added_at',
+}
+
+
+def sane_source_date(v):
+    """True when the upstream date is a real calendar date in a sane range."""
+    v = (v or '').strip()
+    m = re.match(r'^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$', v)
+    if not m:
+        return False
+    try:
+        d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return False
+    return MIN_DATE <= d <= MAX_DATE
+
 
 def split_links(value):
     """Split a ` | ` joined link cell into individual links.
@@ -99,7 +123,7 @@ def main():
         try:
             d = json.load(open(args.site_json, encoding='utf-8'))
             items = d['items'] if isinstance(d, dict) else d
-            site_by_code = {i['code']: i for i in items if i.get('code')}
+            site_by_code = {i['code'].upper(): i for i in items if i.get('code')}
         except Exception:
             site_by_code = {}
 
@@ -272,8 +296,8 @@ def main():
         if c == 'score' and site_by_code:
             blanks = [r for r in rows if not (r.get('score') or '').strip()]
             gaps = [r['code'] for r in blanks
-                    if site_by_code.get(r['code'], {}).get('rawScore') not in (None, '')]
-            off_site = sum(1 for r in blanks if r['code'] not in site_by_code)
+                    if site_by_code.get(r['code'].upper(), {}).get('rawScore') not in (None, '')]
+            off_site = sum(1 for r in blanks if r['code'].upper() not in site_by_code)
             if not gaps:
                 print(f'  OK  {c:<12} {cov:.1%} (below {need:.1%} — source ceiling: '
                       f'{len(blanks)} blanks, all rawScore=None upstream'
@@ -283,6 +307,44 @@ def main():
             errors += fail(f'score coverage {cov:.1%} below required {need:.1%}; '
                            f'{len(gaps)} rows blank although the source has a '
                            f'rawScore, e.g. {gaps[:5]}')
+            continue
+
+        # Metadata columns: the upstream indexes a work before it carries its
+        # metadata (title / cast / date / studio / cover / url), so a fresh
+        # batch of ingested rows drags coverage down even though the export is
+        # complete.  Accept the drop only when every blank cell is blank AT
+        # THE SOURCE; a blank where the source has a value is a real gap.
+        if c in SRC_FIELD and site_by_code:
+            blanks = [r for r in rows if not (r.get(c) or '').strip()]
+            gaps, src_blank, off_site = [], 0, 0
+            for r in blanks:
+                it = site_by_code.get(r['code'].upper())
+                if it is None:
+                    off_site += 1
+                    continue
+                if c == 'title_zh':
+                    # the site copies the Japanese original into title_zh when
+                    # it has no translation: a row with no source `title` has
+                    # nothing to translate, anything else is a real gap
+                    has = bool((it.get('title') or '').strip())
+                elif c == 'date':
+                    has = sane_source_date(it.get('date'))
+                else:
+                    v = it.get(SRC_FIELD[c])
+                    has = bool(v)
+                if has:
+                    gaps.append(r['code'])
+                else:
+                    src_blank += 1
+            if not gaps:
+                print(f'  OK  {c:<12} {cov:.1%} (below {need:.1%} — source ceiling: '
+                      f'{src_blank} blanks are empty upstream'
+                      f'{"" if not off_site else f", {off_site} rows not on site"}'
+                      f'; 0 gaps where the source has a value)')
+                continue
+            errors += fail(f'{c} coverage {cov:.1%} below required {need:.1%}; '
+                           f'{len(gaps)} rows blank although the source has a '
+                           f'value, e.g. {gaps[:5]}')
             continue
 
         errors += fail(f'{c} coverage {cov:.1%} below required {need:.1%}')
